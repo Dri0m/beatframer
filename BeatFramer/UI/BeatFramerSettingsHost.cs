@@ -98,6 +98,110 @@ namespace BeatFramer.UI
             set => PluginConfig.Instance.DisableCutParticles = value;
         }
 
+        [UIValue("wall-mode-options")]
+        public List<object> WallModeOptions => new List<object> { "Cheap", "Clean", "Stock" };
+
+        [UIValue("wall-mode")]
+        public string WallMode
+        {
+            get => PluginConfig.Instance.WallMode;
+            set => PluginConfig.Instance.WallMode = value;
+        }
+
+        [UIValue("plain-wall-glow")]
+        public bool PlainWallGlow
+        {
+            get => PluginConfig.Instance.PlainWallGlow;
+            set => PluginConfig.Instance.PlainWallGlow = value;
+        }
+
+        [UIValue("cut-particle-scale")]
+        public float CutParticleScale
+        {
+            get => PluginConfig.Instance.CutParticleScale;
+            set => PluginConfig.Instance.CutParticleScale = value;
+        }
+
+        [UIValue("disable-dust")]
+        public bool DisableDust
+        {
+            get => PluginConfig.Instance.DisableDust;
+            set => PluginConfig.Instance.DisableDust = value;
+        }
+
+        [UIValue("disable-tube-halos")]
+        public bool DisableTubeLightHalos
+        {
+            get => PluginConfig.Instance.DisableTubeLightHalos;
+            set => PluginConfig.Instance.DisableTubeLightHalos = value;
+        }
+
+        [UIValue("bloom-box-upsample")]
+        public bool BloomBoxUpsample
+        {
+            get => PluginConfig.Instance.BloomBoxUpsample;
+            set => PluginConfig.Instance.BloomBoxUpsample = value;
+        }
+
+        [UIValue("disable-liv")]
+        public bool DisableLiv
+        {
+            get => PluginConfig.Instance.DisableLiv;
+            set => PluginConfig.Instance.DisableLiv = value;
+        }
+
+        [UIValue("limit-queued-frames")]
+        public bool LimitQueuedFrames
+        {
+            get => PluginConfig.Instance.LimitQueuedFrames;
+            set { PluginConfig.Instance.LimitQueuedFrames = value; QualityOptimizer.ApplyGlobalSettings("UI.LimitQueuedFrames"); }
+        }
+
+#if BEATFRAMER_UPSCALER
+        [UIValue("upscale-mode-options")]
+        public List<object> UpscaleModeOptions => new List<object> { "Off", "Bilinear", "Sgsr" };
+
+        [UIValue("upscale-mode")]
+        public string UpscaleMode
+        {
+            get => PluginConfig.Instance.UpscaleMode;
+            set
+            {
+                PluginConfig.Instance.UpscaleMode = value;
+                BuiltInUpscaler.Preload();
+                QualityOptimizer.ApplyGlobalSettings("UI.UpscaleMode");
+            }
+        }
+
+        [UIValue("upscale-only-songs")]
+        public bool UpscaleOnlyInSongs
+        {
+            get => PluginConfig.Instance.UpscaleOnlyInSongs;
+            set { PluginConfig.Instance.UpscaleOnlyInSongs = value; QualityOptimizer.ApplyGlobalSettings("UI.UpscaleOnlyInSongs"); }
+        }
+
+        [UIValue("upscale-scale")]
+        public float UpscaleRenderScale
+        {
+            get => PluginConfig.Instance.UpscaleRenderScale;
+            set { PluginConfig.Instance.UpscaleRenderScale = value; QualityOptimizer.ApplyGlobalSettings("UI.UpscaleScale"); }
+        }
+
+        [UIValue("upscale-sharpness")]
+        public float UpscaleSharpness
+        {
+            get => PluginConfig.Instance.UpscaleSharpness;
+            set => PluginConfig.Instance.UpscaleSharpness = value;
+        }
+
+        [UIValue("upscale-sharpen-radius")]
+        public float UpscaleSharpenRadius
+        {
+            get => PluginConfig.Instance.UpscaleSharpenRadius;
+            set => PluginConfig.Instance.UpscaleSharpenRadius = value;
+        }
+#endif
+
         [UIValue("render-scale")]
         public float RenderScale
         {
@@ -124,6 +228,13 @@ namespace BeatFramer.UI
         {
             get => PluginConfig.Instance.EnablePerfLogger;
             set => PluginConfig.Instance.EnablePerfLogger = value;
+        }
+
+        [UIValue("capture-frame-trace")]
+        public bool CaptureFrameTrace
+        {
+            get => PluginConfig.Instance.CaptureFrameTrace;
+            set => PluginConfig.Instance.CaptureFrameTrace = value;
         }
     }
 }

@@ -71,6 +71,7 @@ namespace BeatFramer.Patches
 
         static bool Prefix()
         {
+            if (BeatFramer.Telemetry.FrameBench.SkipBloomPrePass) return false;
             var cfg = PluginConfig.Instance;
             return cfg == null || !(cfg.IsLiteRenderer || (cfg.IsOptimizedOrLite && cfg.DisableBloomPrePass));
         }
@@ -193,10 +194,19 @@ namespace BeatFramer.Patches
         static bool Prepare() => AccessTools.Method(typeof(NoteCutParticlesEffect), "SpawnParticles") != null;
         static MethodBase TargetMethod() => AccessTools.Method(typeof(NoteCutParticlesEffect), "SpawnParticles");
 
-        static bool Prefix()
+        static bool Prefix(ref int sparkleParticlesCount, ref int explosionParticlesCount)
         {
             var cfg = PluginConfig.Instance;
-            return cfg == null || !(cfg.IsLiteRenderer || (cfg.IsOptimizedOrLite && cfg.DisableCutParticles));
+            if (cfg == null || !cfg.IsOptimizedOrLite) return true;
+            if (cfg.IsLiteRenderer || cfg.DisableCutParticles) return false;
+
+            float scale = Mathf.Clamp01(cfg.CutParticleScale);
+            if (scale < 0.999f)
+            {
+                sparkleParticlesCount = Mathf.RoundToInt(sparkleParticlesCount * scale);
+                explosionParticlesCount = Mathf.RoundToInt(explosionParticlesCount * scale);
+            }
+            return true;
         }
     }
 

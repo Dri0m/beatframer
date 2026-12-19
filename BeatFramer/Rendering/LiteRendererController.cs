@@ -270,6 +270,9 @@ namespace BeatFramer.Rendering
             _opaqueBatch?.Dispose();
             _wallBatch?.Dispose();
             _additiveBatch?.Dispose();
+            if (_opaqueMat != null) Destroy(_opaqueMat);
+            if (_wallMat != null) Destroy(_wallMat);
+            if (_additiveMat != null) Destroy(_additiveMat);
         }
 
         private static void InitDefaultLights()

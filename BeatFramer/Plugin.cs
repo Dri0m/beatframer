@@ -53,9 +53,11 @@ namespace BeatFramer
             _hostObject = new GameObject("BeatFramerHost");
             UnityEngine.Object.DontDestroyOnLoad(_hostObject);
             _hostObject.AddComponent<PerfMonitor>();
+            _hostObject.AddComponent<FrameBench>();
             _hostObject.AddComponent<LiteRendererController>();
 
             SceneManager.activeSceneChanged += OnActiveSceneChanged;
+            SceneManager.sceneLoaded += SceneTweaks.OnSceneLoaded;
             QualityOptimizer.ApplyGlobalSettings("Startup");
         }
 
@@ -63,12 +65,16 @@ namespace BeatFramer
         public void OnApplicationQuit()
         {
             SceneManager.activeSceneChanged -= OnActiveSceneChanged;
+            SceneManager.sceneLoaded -= SceneTweaks.OnSceneLoaded;
             try { _harmony.UnpatchSelf(); } catch { }
             if (_hostObject != null) UnityEngine.Object.Destroy(_hostObject);
         }
 
         private void OnActiveSceneChanged(Scene prevScene, Scene nextScene)
         {
+#if BEATFRAMER_UPSCALER
+            BuiltInUpscaler.OnSceneChanged(nextScene.name);
+#endif
             QualityOptimizer.ApplyGlobalSettings(nextScene.name);
         }
     }

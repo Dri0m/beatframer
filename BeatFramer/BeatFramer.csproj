@@ -3,13 +3,16 @@
     <OutputType>Library</OutputType>
     <AssemblyName>BeatFramer</AssemblyName>
     <RootNamespace>BeatFramer</RootNamespace>
-    <AssemblyVersion>0.1.0</AssemblyVersion>
-    <FileVersion>0.1.0</FileVersion>
+    <AssemblyVersion>0.3.0</AssemblyVersion>
+    <FileVersion>0.3.0</FileVersion>
     <TargetFramework>net472</TargetFramework>
     <!-- Resolve .NET Framework references directly from Beat Saber's Managed folder (works offline on macOS/Linux/Windows) -->
     <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
     <BeatSaberDir Condition="'$(BeatSaberDir)' == ''">$(MSBuildProjectDirectory)\..\refs</BeatSaberDir>
     <FrameworkPathOverride>$(BeatSaberDir)\Beat Saber_Data\Managed</FrameworkPathOverride>
+    <!-- Optional SGSR1/Bilinear upscaler support (requires Unity to build upscaler.bundle for SGSR1). Disabled by default. -->
+    <EnableUpscaler Condition="'$(EnableUpscaler)' == ''">false</EnableUpscaler>
+    <DefineConstants Condition="'$(EnableUpscaler)' == 'true'">$(DefineConstants);BEATFRAMER_UPSCALER</DefineConstants>
     <LangVersion>9.0</LangVersion>
     <Nullable>disable</Nullable>
     <Optimize>true</Optimize>
@@ -21,9 +24,18 @@
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
   </PropertyGroup>
 
+  <ItemGroup Condition="'$(EnableUpscaler)' != 'true'">
+    <Compile Remove="Rendering\BuiltInUpscaler.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <EmbeddedResource Include="manifest.json" />
-    <EmbeddedResource Include="UI\SettingsView.bsml" />
+    <EmbeddedResource Include="UI\SettingsView.bsml" Condition="'$(EnableUpscaler)' != 'true'">
+      <LogicalName>BeatFramer.UI.SettingsView.bsml</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="UI\SettingsView.Upscaler.bsml" Condition="'$(EnableUpscaler)' == 'true'">
+      <LogicalName>BeatFramer.UI.SettingsView.bsml</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
   <ItemGroup>
@@ -57,6 +69,14 @@
     </Reference>
     <Reference Include="Main">
       <HintPath>$(BeatSaberDir)\Beat Saber_Data\Managed\Main.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="BeatSaber.Settings">
+      <HintPath>$(BeatSaberDir)\Beat Saber_Data\Managed\BeatSaber.Settings.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="UnityEngine.AssetBundleModule">
+      <HintPath>$(BeatSaberDir)\Beat Saber_Data\Managed\UnityEngine.AssetBundleModule.dll</HintPath>
       <Private>False</Private>
     </Reference>
     <Reference Include="Rendering">
@@ -97,6 +117,10 @@
     </Reference>
     <Reference Include="UnityEngine.VRModule">
       <HintPath>$(BeatSaberDir)\Beat Saber_Data\Managed\UnityEngine.VRModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="UnityEngine.SubsystemsModule">
+      <HintPath>$(BeatSaberDir)\Beat Saber_Data\Managed\UnityEngine.SubsystemsModule.dll</HintPath>
       <Private>False</Private>
     </Reference>
     <Reference Include="UnityEngine.XRModule">

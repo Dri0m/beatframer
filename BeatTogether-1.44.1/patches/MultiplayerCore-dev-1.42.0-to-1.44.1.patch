@@ -1,0 +1,711 @@
+diff --git a/MultiplayerCore/Networking/MpPacketSerializer.cs b/MultiplayerCore/Networking/MpPacketSerializer.cs
+index 8b827e6..9f013be 100644
+--- a/MultiplayerCore/Networking/MpPacketSerializer.cs
++++ b/MultiplayerCore/Networking/MpPacketSerializer.cs
+@@ -10,6 +10,8 @@ namespace MultiplayerCore.Networking
+ {
+     public class MpPacketSerializer : INetworkPacketSubSerializer<IBeatSaberConnectedPlayer>, IInitializable, IDisposable
+     {
++        public INetworkPacketProcessedHandler<IBeatSaberConnectedPlayer> PacketProcessedHandler { get; set; } = null!;
++
+         private const int ID = 100;
+ 
+         private Dictionary<string, Action<NetDataReader, int, IBeatSaberConnectedPlayer>> packetHandlers = new();
+@@ -67,6 +69,7 @@ namespace MultiplayerCore.Networking
+                 try
+                 {
+                     action(reader, length, data);
++                    PacketProcessedHandler?.HandlePacketProcessed(packetId, data);
+                 }
+                 catch (Exception ex)
+                 {
+diff --git a/MultiplayerCore/Objects/MpLevelDownloader.cs b/MultiplayerCore/Objects/MpLevelDownloader.cs
+index 54bbb4b..ce44f07 100644
+--- a/MultiplayerCore/Objects/MpLevelDownloader.cs
++++ b/MultiplayerCore/Objects/MpLevelDownloader.cs
+@@ -104,6 +104,17 @@ namespace MultiplayerCore.Objects
+             if (beatmapVersion == null!)
+                 throw new Exception("Not found in versions provided by BeatSaver.");
+             byte[]? beatmapBytes = await beatmapVersion.DownloadZIP(cancellationToken, progress);
++            if (beatmapBytes == null || beatmapBytes.Length == 0)
++            {
++                if (!string.IsNullOrEmpty(beatmapVersion.DownloadURL))
++                {
++                    _logger.Warn($"BeatSaverSharp DownloadZIP returned null for {levelHash}, falling back to direct download from '{beatmapVersion.DownloadURL}'.");
++                    using var http = new System.Net.Http.HttpClient();
++                    beatmapBytes = await http.GetByteArrayAsync(beatmapVersion.DownloadURL);
++                }
++                if (beatmapBytes == null || beatmapBytes.Length == 0)
++                    throw new Exception("BeatSaver returned empty zip payload.");
++            }
+ 
+             string folderPath = GetSongDirectoryName(beatmap.LatestVersion.Key, beatmap.Metadata.SongName, beatmap.Metadata.LevelAuthorName);
+             folderPath = Path.Combine(CustomLevelsFolder, folderPath);
+diff --git a/MultiplayerCore/Patchers/NetworkConfigPatcher.cs b/MultiplayerCore/Patchers/NetworkConfigPatcher.cs
+index a30e026..9242c50 100644
+--- a/MultiplayerCore/Patchers/NetworkConfigPatcher.cs
++++ b/MultiplayerCore/Patchers/NetworkConfigPatcher.cs
+@@ -202,5 +202,354 @@ namespace MultiplayerCore.Patchers
+             if (IsOverridingApi)
+                 __instance.ValidateCertificate = false;
+         }
++
++        [AffinityPrefix]
++        [AffinityPatch(typeof(GameLiftConnectionManager), "HandleConnected")]
++        private void PrefixGameLiftHandleConnected(GameLiftConnectionManager __instance)
++        {
++            _logger.Info($"[ConnTrace] GameLiftConnectionManager.HandleConnected state={__instance._connectionState}");
++        }
++
++        private System.Threading.CancellationTokenSource? _sortIndexFallbackCts;
++
++        // ---- Automatic rejoin when the server's welcome burst is lost ----
++        private const int WelcomeTimeoutMs = 4000;
++        private const int MaxWelcomeRetries = 2;
++        private MultiplayerLobbyConnectionController? _lobbyController;
++        private int _welcomeRetriesLeft;
++        private bool _suppressLobbyFailure;
++        private bool _rejoinPending;
++        private int _rejoinGeneration;
++
++        [AffinityPrefix]
++        [AffinityPatch(typeof(MultiplayerLobbyConnectionController), nameof(MultiplayerLobbyConnectionController.ConnectToParty))]
++        private void PrefixConnectToParty(MultiplayerLobbyConnectionController __instance) => RememberLobbyController(__instance);
++
++        [AffinityPrefix]
++        [AffinityPatch(typeof(MultiplayerLobbyConnectionController), nameof(MultiplayerLobbyConnectionController.CreateOrConnectToDestinationParty))]
++        private void PrefixConnectToDestination(MultiplayerLobbyConnectionController __instance) => RememberLobbyController(__instance);
++
++        [AffinityPrefix]
++        [AffinityPatch(typeof(MultiplayerLobbyConnectionController), nameof(MultiplayerLobbyConnectionController.CreateParty))]
++        private void PrefixCreateParty(MultiplayerLobbyConnectionController __instance) => RememberLobbyController(__instance);
++
++        [AffinityPrefix]
++        [AffinityPatch(typeof(MultiplayerLobbyConnectionController), nameof(MultiplayerLobbyConnectionController.ConnectToMatchmaking))]
++        private void PrefixConnectToMatchmaking(MultiplayerLobbyConnectionController __instance) => RememberLobbyController(__instance);
++
++        [AffinityPrefix]
++        [AffinityPatch(typeof(MultiplayerLobbyConnectionController), nameof(MultiplayerLobbyConnectionController.ConnectToServer))]
++        private void PrefixConnectToServer(MultiplayerLobbyConnectionController __instance)
++        {
++            ResolvePendingRejoin(notifyUi: false);
++            _lobbyController = null;
++            _rejoinGeneration++;
++        }
++
++        private void RememberLobbyController(MultiplayerLobbyConnectionController controller)
++        {
++            ResolvePendingRejoin(notifyUi: false);
++            _lobbyController = controller;
++            _welcomeRetriesLeft = MaxWelcomeRetries;
++            _rejoinGeneration++;
++        }
++
++        [AffinityPrefix]
++        [AffinityPatch(typeof(UnifiedNetworkPlayerModel), nameof(UnifiedNetworkPlayerModel.DestroyPartyConnection))]
++        private void PrefixUnifiedDestroyPartyConnection()
++        {
++            if (_rejoinPending && !_suppressLobbyFailure)
++            {
++                _logger.Info("[ConnTrace] Connection destroyed during the automatic rejoin; cancelling it");
++                ResolvePendingRejoin(notifyUi: true);
++            }
++        }
++
++        private void ResolvePendingRejoin(bool notifyUi)
++        {
++            if (!_rejoinPending)
++                return;
++            _rejoinPending = false;
++            _rejoinGeneration++;
++            var controller = _lobbyController;
++            if (controller == null)
++                return;
++            if (notifyUi && controller.connectionState == MultiplayerLobbyConnectionController.LobbyConnectionState.Connecting)
++            {
++                controller.HandleMultiplayerSessionManagerConnectionFailed(ConnectionFailedReason.ConnectionCanceled);
++            }
++            else
++            {
++                DetachControllerHandlers(controller);
++            }
++        }
++
++        private void DetachControllerHandlers(MultiplayerLobbyConnectionController controller)
++        {
++            var sessionManager = controller._multiplayerSessionManager;
++            if (sessionManager == null)
++                return;
++            sessionManager.connectedEvent -= controller.HandleMultiplayerSessionManagerConnected;
++            sessionManager.connectionFailedEvent -= controller.HandleMultiplayerSessionManagerConnectionFailed;
++            sessionManager.connectionFailedEvent -= controller.HandleMultiplayerSessionManagerConnectionFailedWithRetry;
++        }
++
++        [AffinityPrefix]
++        [AffinityPatch(typeof(MultiplayerLobbyConnectionController), "HandleMultiplayerSessionManagerConnectionFailed")]
++        private bool PrefixLobbyConnectionFailed(ConnectionFailedReason reason)
++        {
++            if (!_suppressLobbyFailure)
++                return true;
++            _logger.Info($"[ConnTrace] Ignoring connection failure '{reason}' caused by the automatic rejoin");
++            return false;
++        }
++
++        private bool TryRetryLobbyJoin()
++        {
++            var controller = _lobbyController;
++            if (!IsOverridingApi || controller == null || _welcomeRetriesLeft <= 0 || _rejoinPending)
++                return false;
++            if (controller.connectionState != MultiplayerLobbyConnectionController.LobbyConnectionState.Connecting)
++                return false;
++            var partyConfig = controller._partyConfig;
++            var networkModel = controller._unifiedNetworkPlayerModel;
++            if (partyConfig == null || networkModel == null)
++                return false;
++
++            _welcomeRetriesLeft--;
++            _logger.Warn($"[ConnTrace] Server welcome packets (sort index, players already in the lobby) not received after {WelcomeTimeoutMs} ms; rejoining automatically ({_welcomeRetriesLeft} retries left)");
++
++            _suppressLobbyFailure = true;
++            try
++            {
++                networkModel.DestroyPartyConnection();
++            }
++            catch (System.Exception ex)
++            {
++                _logger.Warn($"[ConnTrace] Rejoin: DestroyPartyConnection threw: {ex.Message}");
++            }
++            finally
++            {
++                _suppressLobbyFailure = false;
++            }
++            _rejoinPending = true;
++            int generation = ++_rejoinGeneration;
++
++            System.Threading.Tasks.Task.Run(async () =>
++            {
++                await System.Threading.Tasks.Task.Delay(1000);
++                await IPA.Utilities.Async.UnityMainThreadTaskScheduler.Factory.StartNew(() =>
++                {
++                    if (!_rejoinPending || generation != _rejoinGeneration)
++                        return;
++                    _rejoinPending = false;
++                    if (_lobbyController != controller ||
++                        controller.connectionState != MultiplayerLobbyConnectionController.LobbyConnectionState.Connecting)
++                    {
++                        _logger.Info("[ConnTrace] Rejoin cancelled: the lobby flow moved on");
++                        DetachControllerHandlers(controller);
++                        return;
++                    }
++                    bool started;
++                    try
++                    {
++                        started = networkModel.CreatePartyConnection(partyConfig);
++                    }
++                    catch (ConnectionFailedException ex)
++                    {
++                        _logger.Warn($"[ConnTrace] Rejoin failed: {ex.reason}");
++                        controller.HandleMultiplayerSessionManagerConnectionFailed(ex.reason);
++                        return;
++                    }
++                    catch (System.Exception ex)
++                    {
++                        _logger.Warn($"[ConnTrace] Rejoin failed: {ex.Message}");
++                        controller.HandleMultiplayerSessionManagerConnectionFailed(ConnectionFailedReason.Unknown);
++                        return;
++                    }
++                    if (!started)
++                    {
++                        _logger.Warn("[ConnTrace] Rejoin failed: CreatePartyConnection returned false");
++                        controller.HandleMultiplayerSessionManagerConnectionFailed(ConnectionFailedReason.Unknown);
++                    }
++                });
++            });
++            return true;
++        }
++
++        // ---- Diagnostics: packets routed from connection ids we never got a PlayerConnected for are dropped by the game ----
++        private readonly System.Collections.Generic.HashSet<byte> _unknownSendersLogged = new();
++        private int _datagramsLogged;
++
++        [AffinityPrefix]
++        [AffinityPatch(typeof(ConnectedPlayerManager<IBeatSaberConnectedPlayer, BeatSaberConnectedPlayer, BeatSaberPlayerIdentityPacketData>), "HandleConnectionConnected")]
++        private void PrefixCpmConnectionConnected()
++        {
++            _unknownSendersLogged.Clear();
++            _datagramsLogged = 0;
++        }
++
++        [AffinityPrefix]
++        [AffinityPatch(typeof(ConnectedPlayerManager<IBeatSaberConnectedPlayer, BeatSaberConnectedPlayer, BeatSaberPlayerIdentityPacketData>), "HandleNetworkReceive")]
++        private void PrefixCpmNetworkReceive(
++            ConnectedPlayerManager<IBeatSaberConnectedPlayer, BeatSaberConnectedPlayer, BeatSaberPlayerIdentityPacketData> __instance,
++            IConnection __0,
++            LiteNetLib.Utils.NetDataReader __1)
++        {
++            if (!IsOverridingApi || __1 == null || __1.AvailableBytes < 4)
++                return;
++            try
++            {
++                byte[] raw = __1.RawData;
++                int pos = __1.Position;
++                byte sender = raw[pos], receiver = raw[pos + 1], options = raw[pos + 2];
++                if (_datagramsLogged < 6)
++                {
++                    _datagramsLogged++;
++                    int i = pos + 3, end = pos + __1.AvailableBytes;
++                    while (i < end && (raw[i] & 0x80) != 0) i++;
++                    i++;
++                    string firstType = i < end ? raw[i].ToString() : "?";
++                    _logger.Info($"[ConnTrace] Datagram #{_datagramsLogged} after connect: sender={sender} receiver={receiver} options={options} bytes={__1.AvailableBytes} firstType={firstType}");
++                }
++                if (sender != 0 && sender != 127 && __instance.GetPlayer(__0, sender) == null && _unknownSendersLogged.Add(sender))
++                {
++                    _logger.Warn($"[ConnTrace] Dropping packets from unknown connection id {sender} (no PlayerConnected received for it)");
++                }
++            }
++            catch (System.Exception ex)
++            {
++                _logger.Debug($"[ConnTrace] Receive diagnostics failed: {ex.Message}");
++            }
++        }
++
++        private void CancelSortIndexFallback()
++        {
++            var cts = System.Threading.Interlocked.Exchange(ref _sortIndexFallbackCts, null);
++            if (cts != null)
++            {
++                try { cts.Cancel(); } catch { }
++                cts.Dispose();
++            }
++        }
++
++        private void ScheduleSortIndexFallback(
++            MultiplayerSessionManager<NetworkMessageType, BeatSaberConnectedPlayerManager, IBeatSaberConnectedPlayer, BeatSaberConnectedPlayer, BeatSaberPlayerIdentityPacketData> sessionManager)
++        {
++            if (_sortIndexFallbackCts != null)
++                return;
++
++            var cts = new System.Threading.CancellationTokenSource();
++            if (System.Threading.Interlocked.CompareExchange(ref _sortIndexFallbackCts, cts, null) != null)
++            {
++                cts.Dispose();
++                return;
++            }
++
++            var token = cts.Token;
++            System.Threading.Tasks.Task.Run(async () =>
++            {
++                try
++                {
++                    await System.Threading.Tasks.Task.Delay(WelcomeTimeoutMs, token);
++                    if (token.IsCancellationRequested)
++                        return;
++
++                    await IPA.Utilities.Async.UnityMainThreadTaskScheduler.Factory.StartNew(() =>
++                    {
++                        if (token.IsCancellationRequested)
++                            return;
++
++                        var cpm = sessionManager._connectedPlayerManager;
++                        if (cpm == null || !cpm.isConnected || sessionManager.isConnectionOwner)
++                            return;
++                        if (cpm._localPlayer == null || cpm._localPlayer.sortIndex != -1)
++                            return;
++                        if (sessionManager._connectionState.ToString() != "Connecting")
++                            return;
++
++                        if (TryRetryLobbyJoin())
++                            return;
++
++                        if (!cpm.syncTimeInitialized)
++                        {
++                            _logger.Warn("[ConnTrace] No sort index and no sync time from server; leaving the connection to the game's own timeout");
++                            return;
++                        }
++
++                        var used = new System.Collections.Generic.HashSet<int>();
++                        for (int i = 0; i < cpm.connectedPlayerCount; i++)
++                        {
++                            var p = cpm.GetConnectedPlayer(i);
++                            if (p != null && p.sortIndex >= 0)
++                                used.Add(p.sortIndex);
++                        }
++                        int fallbackIndex = 0;
++                        while (used.Contains(fallbackIndex))
++                            fallbackIndex++;
++
++                        _logger.Warn($"[ConnTrace] PlayerSortOrderPacket timed out and no rejoin left; assigning fallback sortIndex={fallbackIndex} (players already in the lobby may be invisible)");
++                        cpm._localPlayer.UpdateSortIndex(fallbackIndex);
++                        HarmonyLib.Traverse.Create(sessionManager).Method("HandlePlayerOrderChanged", cpm._localPlayer).GetValue();
++                    });
++                }
++                catch (System.OperationCanceledException) { }
++                catch (System.Exception ex)
++                {
++                    _logger.Warn($"[ConnTrace] SortIndex fallback error: {ex.Message}");
++                }
++                finally
++                {
++                    if (System.Threading.Interlocked.CompareExchange(ref _sortIndexFallbackCts, null, cts) == cts)
++                        cts.Dispose();
++                }
++            });
++        }
++
++        [AffinityPrefix]
++        [AffinityPatch(typeof(MultiplayerSessionManager<NetworkMessageType, BeatSaberConnectedPlayerManager, IBeatSaberConnectedPlayer, BeatSaberConnectedPlayer, BeatSaberPlayerIdentityPacketData>), "UpdateConnectionState")]
++        private void PrefixUpdateConnectionState(
++            MultiplayerSessionManager<NetworkMessageType, BeatSaberConnectedPlayerManager, IBeatSaberConnectedPlayer, BeatSaberConnectedPlayer, BeatSaberPlayerIdentityPacketData> __instance,
++            object __0)
++        {
++            var cpm = __instance._connectedPlayerManager;
++            int sortIndex = cpm?.localPlayer?.sortIndex ?? -999;
++            _logger.Info($"[ConnTrace] SessionManager.UpdateConnectionState reason={__0} state={__instance._connectionState} cpmConnected={cpm?.isConnected} syncInit={cpm?.syncTimeInitialized} isOwner={__instance.isConnectionOwner} sortIndex={sortIndex}");
++
++            if (IsOverridingApi && cpm != null && cpm.isConnected && !__instance.isConnectionOwner && sortIndex == -1 && __instance._connectionState.ToString() == "Connecting")
++            {
++                ScheduleSortIndexFallback(__instance);
++            }
++            else if (sortIndex != -1 || cpm == null || !cpm.isConnected || __instance._connectionState.ToString() != "Connecting")
++            {
++                CancelSortIndexFallback();
++            }
++        }
++
++        [AffinityPrefix]
++        [AffinityPatch(typeof(MultiplayerLobbyConnectionController), "HandleMultiplayerSessionManagerConnected")]
++        private void PrefixLobbyHandleConnected(MultiplayerLobbyConnectionController __instance)
++        {
++            _logger.Info($"[ConnTrace] LobbyConnectionController.HandleMultiplayerSessionManagerConnected state={__instance.connectionState}");
++        }
++
++        [AffinityPrefix]
++        [AffinityPatch(typeof(MultiplayerController), "HandleSongStartSyncControllerSyncStartFailed")]
++        private void PrefixHandleSongStartSyncFailed()
++        {
++            _logger.Warn("[ConnTrace] MultiplayerController.HandleSongStartSyncControllerSyncStartFailed (15s song start sync timeout)");
++        }
++
++        [AffinityPrefix]
++        [AffinityPatch(typeof(ConnectedPlayerManager<IBeatSaberConnectedPlayer, BeatSaberConnectedPlayer, BeatSaberPlayerIdentityPacketData>), "HandleSyncTimePacket")]
++        private void PrefixHandleSyncTimePacket(
++            ConnectedPlayerManager<IBeatSaberConnectedPlayer, BeatSaberConnectedPlayer, BeatSaberPlayerIdentityPacketData> __instance,
++            SyncTimePacket __0)
++        {
++            if (!__instance._syncTimeOffset.hasValue)
++            {
++                _logger.Info($"[ConnTrace] First SyncTimePacket packetSyncTime={__0.syncTime} runTime={__instance.runTime} lastPollTime={__instance._lastPollTime}");
++            }
++        }
+     }
+ }
+\ No newline at end of file
+diff --git a/MultiplayerCore/Patchers/PlayerCountPatcher.cs b/MultiplayerCore/Patchers/PlayerCountPatcher.cs
+index b02d14e..5a99fc1 100644
+--- a/MultiplayerCore/Patchers/PlayerCountPatcher.cs
++++ b/MultiplayerCore/Patchers/PlayerCountPatcher.cs
+@@ -54,7 +54,7 @@ namespace MultiplayerCore.Patchers
+         private static IEnumerable<CodeInstruction> CreateServerFormData(IEnumerable<CodeInstruction> instructions)
+         {
+             var codes = instructions.ToList();
+-            for (int i = 0; i < codes.Count; i++)
++            for (int i = 0; i + 2 < codes.Count; i++)
+             {
+                 if (codes[i].opcode == OpCodes.Ldc_R4 && codes[i + 1].opcode == OpCodes.Ldc_R4)
+                 {
+@@ -88,15 +88,13 @@ namespace MultiplayerCore.Patchers
+         }
+ 
+ 
+-        [AffinityTranspiler]
++        [AffinityPrefix]
+         [AffinityPatch(typeof(MultiplayerPlayerPlacement), nameof(MultiplayerPlayerPlacement.GetAngleBetweenPlayersWithEvenAdjustment))]
+-        private IEnumerable<CodeInstruction> PlayerPlacementAngle(IEnumerable<CodeInstruction> instructions)
++        private bool PlayerPlacementAngle(int numberOfPlayers, ref float __result)
+         {
+-            var codes = instructions.ToList();
+-            int divStartIndex = codes.FindIndex(code => code.opcode == OpCodes.Ldc_R4 && code.OperandIs(360));
+-            if (!AddEmptyPlayerSlotForEvenCount && divStartIndex != -1)
+-                codes.RemoveRange(0, divStartIndex);
+-            return codes.AsEnumerable();
++            if (AddEmptyPlayerSlotForEvenCount || numberOfPlayers <= 0) return true;
++            __result = 360f / numberOfPlayers;
++            return false;
+         }
+ 
+         [AffinityTranspiler]
+@@ -104,10 +102,10 @@ namespace MultiplayerCore.Patchers
+         private IEnumerable<CodeInstruction> PlayerGameplayLayout(IEnumerable<CodeInstruction> instructions)
+         {
+             var codes = instructions.ToList();
+-            for (int i = 0; i < codes.Count; i++)
++            for (int i = 0; i + 2 < codes.Count; i++)
+             {
+                 if (!AddEmptyPlayerSlotForEvenCount && codes[i].opcode == OpCodes.Ldc_I4_1 && codes[i + 1].opcode == OpCodes.Add)
+-                    codes.RemoveRange(i, 2);
++                    codes[i] = new CodeInstruction(codes[i]) { opcode = OpCodes.Ldc_I4_0 };
+             }
+             return codes.AsEnumerable();
+         }
+diff --git a/MultiplayerCore/Patches/IntroAnimationPatches.cs b/MultiplayerCore/Patches/IntroAnimationPatches.cs
+index 0a91338..e102bab 100644
+--- a/MultiplayerCore/Patches/IntroAnimationPatches.cs
++++ b/MultiplayerCore/Patches/IntroAnimationPatches.cs
+@@ -56,7 +56,7 @@ namespace MultiplayerCore.Patches
+         {
+             _iteration++;
+             ____introPlayableDirector = _originalDirector!;
+-            IEnumerable<IConnectedPlayer> players = ____multiplayerPlayersManager.allActiveAtGameStartPlayers.Where(p => !p.isMe);
++            IEnumerable<IBeatSaberConnectedPlayer> players = ____multiplayerPlayersManager.allActiveAtGameStartPlayers.Where(p => !p.isMe);
+             if (_iteration < ((players.Count() + 3) / 4))
+                 __instance.PlayIntroAnimation(maxDesiredIntroAnimationDuration, onCompleted);
+             else
+@@ -74,18 +74,18 @@ namespace MultiplayerCore.Patches
+             {
+                 if (codes[i].Calls(_getActivePlayersMethod))
+                 {
+-                    codes[i] = new CodeInstruction(OpCodes.Callvirt, SymbolExtensions.GetMethodInfo(() => GetActivePlayersAttacher(null!)));
++                    codes[i] = new CodeInstruction(codes[i]) { opcode = OpCodes.Call, operand = SymbolExtensions.GetMethodInfo(() => GetActivePlayersAttacher(null!)) };
+                 }
+             }
+             return codes.AsEnumerable();
+         }
+ 
+-        private static IReadOnlyList<IConnectedPlayer> GetActivePlayersAttacher(MultiplayerPlayersManager contract)
++        private static IReadOnlyList<IBeatSaberConnectedPlayer> GetActivePlayersAttacher(MultiplayerPlayersManager contract)
+         {
+-            IEnumerable<IConnectedPlayer> players = contract.allActiveAtGameStartPlayers.Where(p => !p.isMe);
++            IEnumerable<IBeatSaberConnectedPlayer> players = contract.allActiveAtGameStartPlayers.Where(p => !p.isMe);
+             players = players.Skip(_iteration * 4).Take(4);
+             if (_iteration == 0 && contract.allActiveAtGameStartPlayers.Any(p => p.isMe))
+-                players.Append(contract.allActiveAtGameStartPlayers.First(p => p.isMe));
++                players = players.Append(contract.allActiveAtGameStartPlayers.First(p => p.isMe));
+             return players.ToList();
+         }
+     }
+diff --git a/MultiplayerCore/Patches/LegacyServerDialectPatch.cs b/MultiplayerCore/Patches/LegacyServerDialectPatch.cs
+new file mode 100644
+index 0000000..dbc42e7
+--- /dev/null
++++ b/MultiplayerCore/Patches/LegacyServerDialectPatch.cs
+@@ -0,0 +1,147 @@
++using HarmonyLib;
++using LiteNetLib.Utils;
++using System;
++using System.Reflection;
++
++namespace MultiplayerCore.Patches
++{
++    /// <summary>
++    /// Lets a 1.42+ client talk to a dedicated server built before 1.42 (the public BeatTogether server as of
++    /// 2026-11 runs BeatTogether.DedicatedServer master). Two wire differences matter:
++    ///
++    /// 1. PlayerConnectedPacket: 1.42+ appends a compatibilityVersion string; old servers omit it, so the game's
++    ///    Deserialize reads past the packet and the player never appears. We read the field only if the packet
++    ///    still has bytes left (the top-level serializer tells us where the packet ends). A packet without it
++    ///    is also how we detect an old server.
++    /// 2. PlayerIdentityPacket: 1.42+ writes state, random, key, avatar; old servers read and write
++    ///    state, avatar, random, key. Misread, the server never learns our state (so "in_menu" is missing and
++    ///    the start button stays disabled) and relays a garbled identity to other players. Once an old server is
++    ///    detected we (de)serialize identities in the old order and re-send our identity once, because the game
++    ///    sends it when the server connection is added, before any server packet has arrived.
++    ///
++    /// The game stores compatibilityVersion but never compares it, so "" is safe. Modern servers send the field,
++    /// so nothing changes for them.
++    /// </summary>
++    [HarmonyPatch]
++    internal static class LegacyServerDialectPatch
++    {
++        [ThreadStatic] private static int _packetEnd;
++        [ThreadStatic] private static bool _tracking;
++        // Per session, read and written from the network thread and whichever thread serializes sends.
++        private static volatile bool _legacyServer;
++        private static bool _identityResent;
++
++        private static Type Manager =>
++            typeof(ConnectedPlayerManager<IBeatSaberConnectedPlayer, BeatSaberConnectedPlayer, BeatSaberPlayerIdentityPacketData>);
++
++        // Skip rather than throw: PatchAll would otherwise abort every MultiplayerCore patch.
++        private static bool Found(MethodBase? method, string what)
++        {
++            if (method != null) return true;
++            Plugin.Logger.Warn($"LegacyServerDialectPatch: {what} not found, old-server compatibility disabled");
++            return false;
++        }
++
++        [HarmonyPatch]
++        private static class TrackPacketEnd
++        {
++            private static MethodBase? Find()
++            {
++                var serializer = AccessTools.Field(Manager, "_messageSerializer")?.FieldType;
++                return serializer == null ? null : AccessTools.Method(serializer, "ProcessPacketInternal");
++            }
++
++            private static bool Prepare() => Found(Find(), "ProcessPacketInternal");
++            private static MethodBase TargetMethod() => Find()!;
++
++            // length counts the type byte, which ProcessPacketInternal has not read yet.
++            private static void Prefix(NetDataReader reader, int length)
++            {
++                _packetEnd = reader.Position + length;
++                _tracking = true;
++            }
++
++            private static void Finalizer() => _tracking = false;
++        }
++
++        // The game adds the server's direct connection (and sends our identity to it) when a session starts.
++        [HarmonyPatch]
++        private static class ResetOnNewServer
++        {
++            private static MethodBase? Find() => AccessTools.Method(Manager, "AddPlayer");
++            private static bool Prepare() => Found(Find(), "ConnectedPlayerManager.AddPlayer");
++            private static MethodBase TargetMethod() => Find()!;
++
++            private static void Prefix(BeatSaberConnectedPlayer player)
++            {
++                if (!player.isDirectConnection) return;
++                _legacyServer = false;
++                _identityResent = false;
++            }
++        }
++
++        [HarmonyPatch]
++        private static class ResendIdentity
++        {
++            private static MethodBase? Find() => AccessTools.Method(Manager, "HandleServerPlayerConnected");
++            private static bool Prepare() => Found(Find(), "ConnectedPlayerManager.HandleServerPlayerConnected");
++            private static MethodBase TargetMethod() => Find()!;
++
++            private static void Postfix(
++                ConnectedPlayerManager<IBeatSaberConnectedPlayer, BeatSaberConnectedPlayer, BeatSaberPlayerIdentityPacketData> __instance,
++                IBeatSaberConnectedPlayer iPlayer)
++            {
++                if (!_legacyServer || _identityResent || __instance._localPlayer == null) return;
++                if (iPlayer is not BeatSaberConnectedPlayer server || !server.isDirectConnection) return;
++                _identityResent = true;
++                Plugin.Logger.Info("Pre-1.42 server detected; re-sending player identity in its field order");
++                __instance.SendImmediatelyToPlayer(__instance._localPlayer.GetPlayerIdentityPacket(), server);
++            }
++        }
++
++        [HarmonyPrefix]
++        [HarmonyPatch(typeof(PlayerConnectedPacket), nameof(PlayerConnectedPacket.Deserialize))]
++        private static bool PlayerConnectedDeserialize(PlayerConnectedPacket __instance, NetDataReader reader)
++        {
++            __instance.remoteConnectionId = reader.GetByte();
++            __instance.userId = reader.GetString();
++            __instance.userName = reader.GetString();
++            __instance.isConnectionOwner = reader.GetBool();
++            bool hasVersion = _tracking ? reader.Position < _packetEnd : !reader.EndOfData;
++            if (hasVersion)
++            {
++                __instance.compatibilityVersion = reader.GetString();
++            }
++            else
++            {
++                __instance.compatibilityVersion = string.Empty;
++                _legacyServer = true;
++            }
++            return false;
++        }
++
++        [HarmonyPrefix]
++        [HarmonyPatch(typeof(PlayerIdentityPacket<BeatSaberPlayerIdentityPacketData>), nameof(PlayerIdentityPacket<BeatSaberPlayerIdentityPacketData>.Serialize))]
++        private static bool IdentitySerialize(PlayerIdentityPacket<BeatSaberPlayerIdentityPacketData> __instance, NetDataWriter writer)
++        {
++            if (!_legacyServer) return true;
++            __instance.playerState.Serialize(writer);
++            __instance.gameSpecificData.Serialize(writer);
++            __instance.random.Serialize(writer);
++            __instance.publicEncryptionKey.Serialize(writer);
++            return false;
++        }
++
++        [HarmonyPrefix]
++        [HarmonyPatch(typeof(PlayerIdentityPacket<BeatSaberPlayerIdentityPacketData>), nameof(PlayerIdentityPacket<BeatSaberPlayerIdentityPacketData>.Deserialize))]
++        private static bool IdentityDeserialize(PlayerIdentityPacket<BeatSaberPlayerIdentityPacketData> __instance, NetDataReader reader)
++        {
++            if (!_legacyServer) return true;
++            __instance.playerState = PlayerStateHash.Deserialize(reader);
++            __instance.gameSpecificData.Deserialize(reader);
++            __instance.random.Deserialize(reader);
++            __instance.publicEncryptionKey.Deserialize(reader);
++            return false;
++        }
++    }
++}
+diff --git a/MultiplayerCore/Patches/LoggingPatch.cs b/MultiplayerCore/Patches/LoggingPatch.cs
+index 6af5ebf..6854043 100644
+--- a/MultiplayerCore/Patches/LoggingPatch.cs
++++ b/MultiplayerCore/Patches/LoggingPatch.cs
+@@ -29,7 +29,7 @@ namespace MultiplayerCore.Patches
+                     yield return current; // Load player onto stack
+                     current = new CodeInstruction(OpCodes.Ldloc, localException);
+                     yield return current; // Load exception onto stack
+-                    current = new CodeInstruction(OpCodes.Callvirt, SymbolExtensions.GetMethodInfo(() => LogPacketError(null!, null!, null!)));
++                    current = new CodeInstruction(OpCodes.Call, SymbolExtensions.GetMethodInfo(() => LogPacketError(null!, null!, null!)));
+                     yield return current;
+                 } 
+                 else
+diff --git a/MultiplayerCore/Patches/OutroAnimationPatches.cs b/MultiplayerCore/Patches/OutroAnimationPatches.cs
+index fd55c89..9900605 100644
+--- a/MultiplayerCore/Patches/OutroAnimationPatches.cs
++++ b/MultiplayerCore/Patches/OutroAnimationPatches.cs
+@@ -28,13 +28,13 @@ namespace MultiplayerCore.Patches
+             {
+                 if (codes[i].Calls(_getActivePlayersMethod))
+                 {
+-                    codes[i] = new CodeInstruction(OpCodes.Callvirt, SymbolExtensions.GetMethodInfo(() => GetActivePlayersAttacher(null!)));
++                    codes[i] = new CodeInstruction(codes[i]) { opcode = OpCodes.Call, operand = SymbolExtensions.GetMethodInfo(() => GetActivePlayersAttacher(null!)) };
+                 }
+             }
+             return codes.AsEnumerable();
+         }
+ 
+-        private static IReadOnlyList<IConnectedPlayer> GetActivePlayersAttacher(MultiplayerPlayersManager contract)
++        private static IReadOnlyList<IBeatSaberConnectedPlayer> GetActivePlayersAttacher(MultiplayerPlayersManager contract)
+         {
+             return contract.allActiveAtGameStartPlayers.Take(4).ToList();
+         }
+diff --git a/MultiplayerCore/Patches/OverridePatches/MultiplayerLevelLoaderOverride.cs b/MultiplayerCore/Patches/OverridePatches/MultiplayerLevelLoaderOverride.cs
+index 9d745b5..e12cdd8 100644
+--- a/MultiplayerCore/Patches/OverridePatches/MultiplayerLevelLoaderOverride.cs
++++ b/MultiplayerCore/Patches/OverridePatches/MultiplayerLevelLoaderOverride.cs
+@@ -18,8 +18,19 @@ namespace MultiplayerCore.Patches.OverridePatches
+ 		[HarmonyPatch(nameof(MultiplayerLevelLoader.LoadLevel))]
+ 		private static void LoadLevel_override(MultiplayerLevelLoader __instance, ILevelGameplaySetupData gameplaySetupData, long initialStartTime)
+ 		{
+-			Plugin.Logger.Debug("Called MultiplayerLevelLoader.LoadLevel Override Patch");
+-			((MpLevelLoader)__instance).LoadLevel_override(gameplaySetupData.beatmapKey.levelId);
++			var mp = (MpLevelLoader)__instance;
++			long syncTime = mp._sessionManager.syncTime;
++			long deltaMs = initialStartTime - syncTime;
++			Plugin.Logger.Info($"[ConnTrace] LoadLevel levelId={gameplaySetupData.beatmapKey.levelId} startTime={initialStartTime} syncTime={syncTime} deltaMs={deltaMs}");
++			if (deltaMs < -1000)
++			{
++				// Server's StartLevel startTime and SyncTimePacket clock epochs diverged; wait the normal 5s
++				// countdown instead of jumping into GameCore before the server transitions to Game state.
++				long adjustedStartTime = syncTime + 5000;
++				Plugin.Logger.Warn($"[ConnTrace] StartLevel startTime ({initialStartTime}) is {-deltaMs}ms behind syncTime ({syncTime}); adjusting _startTime to {adjustedStartTime}");
++				mp._startTime = adjustedStartTime;
++			}
++			mp.LoadLevel_override(gameplaySetupData.beatmapKey.levelId);
+ 		}
+ 
+ 		[HarmonyPrefix]
+diff --git a/MultiplayerCore/manifest.json b/MultiplayerCore/manifest.json
+index 1278d46..306aaf1 100644
+--- a/MultiplayerCore/manifest.json
++++ b/MultiplayerCore/manifest.json
+@@ -5,7 +5,7 @@
+   "author": "Goobwabber",
+   "version": "1.6.3",
+   "description": "Adds custom songs to Beat Saber Multiplayer.",
+-  "gameVersion": "1.42.0",
++  "gameVersion": "1.44.1",
+   "dependsOn": {
+     "BSIPA": "^4.3.3",
+     "SongCore": "^3.15.2",

@@ -7,3 +7,32 @@ refs/
 .vs/
 .local/
 .nuget/
+
+# BeatTogether-1.44.1 build artifacts and upstream clones
+BeatTogether-1.44.1/src/
+BeatTogether-1.44.1/out/
+BeatTogether-1.44.1/native/build/
+BeatTogether-1.44.1/native/out/
+
+# Optional Unity project generated files
+UpscalerShaders/Library/
+UpscalerShaders/Temp/
+UpscalerShaders/Logs/
+UpscalerShaders/Build/
+UpscalerShaders/UserSettings/
+UpscalerShaders/ProjectSettings/
+UpscalerShaders/obj/
+UpscalerShaders/*.csproj
+UpscalerShaders/*.sln
+UpscalerShaders/*.slnx
+UpscalerShaders/*.log
+UpscalerShaders/.vscode/
+UpscalerShaders/Assets/XR/
+UpscalerShaders/Assets/XR.meta
+UpscalerShaders/Assets/Settings/
+UpscalerShaders/Assets/Settings.meta
+UpscalerShaders/Assets/Resources/
+UpscalerShaders/Assets/Resources.meta
+UpscalerShaders/Assets/DefaultVolumeProfile.asset*
+UpscalerShaders/Assets/UniversalRenderPipelineGlobalSettings.asset*
+UpscalerShaders/Packages/packages-lock.json

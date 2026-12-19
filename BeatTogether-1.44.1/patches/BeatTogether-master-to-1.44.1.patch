@@ -1,0 +1,43 @@
+diff --git a/BeatTogether/BeatTogether.csproj b/BeatTogether/BeatTogether.csproj
+index 8c349df..ab81f80 100644
+--- a/BeatTogether/BeatTogether.csproj
++++ b/BeatTogether/BeatTogether.csproj
+@@ -10,6 +10,7 @@
+     <DebugType>portable</DebugType>
+     <LocalRefsDir Condition="Exists('..\Refs')">..\Refs</LocalRefsDir>
+     <BeatSaberDir>$(LocalRefsDir)</BeatSaberDir>
++    <MultiplayerCorePath Condition="'$(MultiplayerCorePath)' == ''">$(BeatSaberDir)\Plugins\MultiplayerCore.dll</MultiplayerCorePath>
+     <!--<PathMap>$(AppOutputBase)=X:\$(AssemblyName)\</PathMap>-->
+     <ErrorReport>prompt</ErrorReport>
+     <WarningLevel>4</WarningLevel>
+@@ -45,7 +46,7 @@
+       <Private>False</Private>
+     </Reference>
+     <Reference Include="BeatSaber.ViewSystem" Publicize="true">
+-      <HintPath>..\..\..\..\..\Program Files (x86)\Steam\steamapps\common\Beat Saber\Beat Saber_Data\Managed\BeatSaber.ViewSystem.dll</HintPath>
++      <HintPath>$(BeatSaberDir)\Beat Saber_Data\Managed\BeatSaber.ViewSystem.dll</HintPath>
+     </Reference>
+     <Reference Include="BSML, Version=1.4.2.0, Culture=neutral, processorArchitecture=MSIL">
+       <Private>False</Private>
+@@ -59,7 +60,7 @@
+       <Publicize>True</Publicize>
+     </Reference>
+     <Reference Include="MultiplayerCore">
+-      <HintPath>$(BeatSaberDir)\Plugins\MultiplayerCore.dll</HintPath>
++      <HintPath>$(MultiplayerCorePath)</HintPath>
+       <Private>False</Private>
+     </Reference>
+     <Reference Include="SiraUtil, Version=3.0.0.0, Culture=neutral, processorArchitecture=MSIL">
+diff --git a/BeatTogether/manifest.json b/BeatTogether/manifest.json
+index 216c85a..1accf54 100644
+--- a/BeatTogether/manifest.json
++++ b/BeatTogether/manifest.json
+@@ -5,7 +5,7 @@
+   "author": "Goobwabber",
+   "version": "2.2.1",
+   "description": "A multiplayer private server for the modding community. Supports crossplay between PC and Quest.",
+-  "gameVersion": "1.37.5",
++  "gameVersion": "1.44.1",
+   "dependsOn": {
+     "BSIPA": "^4.3.3",
+     "BeatSaberMarkupLanguage": "^1.12.0",

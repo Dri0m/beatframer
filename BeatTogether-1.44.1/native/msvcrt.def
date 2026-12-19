@@ -1,0 +1,12 @@
+LIBRARY msvcrt.dll
+EXPORTS
+abort
+free
+malloc
+memchr
+memcpy
+memset
+strchr
+memmove
+memcmp
+strlen
